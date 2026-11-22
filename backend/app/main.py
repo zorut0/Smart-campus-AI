@@ -1,108 +1,132 @@
-from fastapi import FastAPI
+from pathlib import Path
+from fastapi import FastAPI, UploadFile, File, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
-import cv2
-import asyncio
-import os
+from typing import List
 
-from app.routes.people import router as people_router
-from app.routes.emotion import router as emotion_router
-from app.routes.entry_exit import router as entry_exit_router
-from app.routes.crowd import router as crowd_router
-from app.routes.rl import router as rl_router
-from app.routes.rooms import router as rooms_router
-from app.routes.websocket import router as websocket_router
-from app.routes.anomaly import router as anomaly_router
-from app.services.room_service import get_video_path
-
-app = FastAPI()
-
-# CORS (for frontend)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+from .schemas import (
+    Module1Request,
+    Module2Request,
+    Module3Request,
+    Module4Request,
+    Module5Request,
+)
+from .storage import (
+    storage,
+    update_module1,
+    update_module2,
+    update_module3,
+    update_module4,
+    update_module5,
+    get_dashboard,
 )
 
-# Register all routers
-app.include_router(people_router)
-app.include_router(emotion_router)
-app.include_router(entry_exit_router)
-app.include_router(crowd_router)
-app.include_router(rl_router)
-app.include_router(rooms_router)
-app.include_router(websocket_router)
-app.include_router(anomaly_router)
 
-@app.get("/")
-def root():
-    return {"status": "Backend running"}
+BASE_DIR = Path(__file__).resolve().parents[1]
+VIDEO_DIR = BASE_DIR / "data" / "videos"
+VIDEO_DIR.mkdir(parents=True, exist_ok=True)
 
-# Live streaming endpoint
-@app.get("/video/{classroom_id}")
-async def video_stream(classroom_id: str):
-    """Stream classroom video with optimized encoding"""
-    try:
-        video_path = get_video_path(classroom_id)
-    except ValueError:
-        return {"error": "Classroom not found"}
+ALLOWED_EXTS = {".mp4", ".avi", ".mov", ".mkv"}
 
-    if not os.path.exists(video_path):
-        return {"error": "Video file not found"}
-    
-    async def generate():
-        cap = cv2.VideoCapture(video_path)
-        
-        if not cap.isOpened():
-            return
-        
-        # Get video FPS for smooth playback
-        fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-        frame_delay = 1.0 / fps
-        
-        # Get video properties for resizing
-        frame_width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-        frame_height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        
-        # Resize to 640x480 for faster streaming
-        target_width, target_height = 640, 480
-        if frame_width > target_width or frame_height > target_height:
-            scale = min(target_width / frame_width, target_height / frame_height)
-            new_width = int(frame_width * scale)
-            new_height = int(frame_height * scale)
-        else:
-            new_width, new_height = frame_width, frame_height
-        
-        frame_count = 0
-        while True:
-            ret, frame = cap.read()
-            if not ret:
-                cap.set(cv2.CAP_PROP_POS_FRAMES, 0)  # Restart video
-                continue
-            
-            frame_count += 1
-            # Skip every other frame for smoother streaming (15 FPS)
-            if frame_count % 2 != 0:
-                continue
-            
-            # Resize frame to reduce bandwidth
-            if frame.shape[1] != new_width or frame.shape[0] != new_height:
-                frame = cv2.resize(frame, (new_width, new_height), interpolation=cv2.INTER_LINEAR)
-            
-            # Encode frame to JPEG with higher quality for smooth playback
-            ret, buffer = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
-            if not ret:
-                continue
-            
-            frame_bytes = buffer.tobytes()
-            yield (b'--frame\r\n'
-                   b'Content-Type: image/jpeg\r\n'
-                   b'Content-Length: ' + str(len(frame_bytes)).encode() + b'\r\n\r\n'
-                   + frame_bytes + b'\r\n')
-            
-            # Use actual video timing for smooth playback
-            await asyncio.sleep(frame_delay * 2)  # *2 because we skip every other frame
-    
-    return StreamingResponse(generate(), media_type="multipart/x-mixed-replace; boundary=frame")
+app = FastAPI(title="Smart Campus API")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"]
+)
+
+
+@app.get("/api/health")
+def health() -> dict:
+    return {"status": "ok"}
+
+
+def sync_videos() -> None:
+    files = [
+        path.name
+        for path in VIDEO_DIR.iterdir()
+        if path.is_file() and path.suffix.lower() in ALLOWED_EXTS
+    ]
+    storage.videos = sorted(set(files))
+
+
+@app.post("/api/videos/upload")
+async def upload_videos(files: List[UploadFile] = File(...)) -> dict:
+    if not files:
+        raise HTTPException(status_code=400, detail="No files uploaded")
+
+    saved = []
+    for upload in files:
+        ext = Path(upload.filename).suffix.lower()
+        if ext not in ALLOWED_EXTS:
+            raise HTTPException(status_code=400, detail=f"Unsupported file: {upload.filename}")
+        target = VIDEO_DIR / upload.filename
+        content = await upload.read()
+        target.write_bytes(content)
+        saved.append(upload.filename)
+        if upload.filename not in storage.videos:
+            storage.videos.append(upload.filename)
+
+    sync_videos()
+    return {"saved": saved, "count": len(saved)}
+
+
+@app.get("/api/videos")
+def list_videos() -> dict:
+    sync_videos()
+    return {"videos": storage.videos}
+
+
+@app.post("/api/module1/process")
+def module1_process(payload: Module1Request) -> dict:
+    sync_videos()
+    video_id = payload.video_id
+    if video_id is None:
+        video_id = storage.videos[0] if storage.videos else None
+    if not video_id:
+        raise HTTPException(status_code=400, detail="No videos available")
+    result = update_module1(
+        video_id,
+        payload.occupancy_capacity,
+        payload.sample_interval_sec,
+        payload.sample_count,
+    )
+    return {"module": "module1", **result}
+
+
+@app.post("/api/module2/process")
+def module2_process(payload: Module2Request) -> dict:
+    result = update_module2()
+    return {"module": "module2", **result}
+
+
+@app.post("/api/module3/process")
+def module3_process(payload: Module3Request) -> dict:
+    density = payload.crowd_density
+    if density is None:
+        last_count = storage.module1["last_count"]
+        density = min(1.0, last_count / 50.0)
+    result = update_module3(density)
+    return {"module": "module3", "crowd_density": density, **result}
+
+
+@app.post("/api/module4/process")
+def module4_process(payload: Module4Request) -> dict:
+    current = payload.current_occupancy
+    if current is None:
+        current = storage.module1["last_count"]
+    result = update_module4(current)
+    return {"module": "module4", "current_occupancy": current, **result}
+
+
+@app.post("/api/module5/assistant")
+def module5_assistant(payload: Module5Request) -> dict:
+    result = update_module5(payload.message)
+    return {"module": "module5", **result}
+
+
+@app.get("/api/dashboard")
+def dashboard() -> dict:
+    return get_dashboard()

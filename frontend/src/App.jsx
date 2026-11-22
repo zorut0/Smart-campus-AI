@@ -1,32 +1,28 @@
-import { BrowserRouter as Router, Routes, Route } from 'react-router-dom'
-import Navbar from './components/Navbar'
-import Dashboard from './pages/Dashboard'
-import People from './pages/People'
-import Emotion from './pages/Emotion'
-import EntryExit from './pages/EntryExit'
-import Crowd from './pages/Crowd'
-import RL from './pages/RL'
-import Anomaly from './pages/Anomaly'
+import React from "react";
+import { Routes, Route, Navigate } from "react-router-dom";
+import Nav from "./components/Nav.jsx";
+import Dashboard from "./pages/Dashboard.jsx";
+import Module1 from "./pages/Module1.jsx";
+import Module2 from "./pages/Module2.jsx";
+import Module3 from "./pages/Module3.jsx";
+import Module4 from "./pages/Module4.jsx";
+import Module5 from "./pages/Module5.jsx";
 
-function App() {
+export default function App() {
   return (
-    <Router>
-      <div className="min-h-screen bg-gray-100">
-        <Navbar />
-        <main className="container mx-auto px-4 py-8">
-          <Routes>
-            <Route path="/" element={<Dashboard />} />
-            <Route path="/people" element={<People />} />
-            <Route path="/emotion" element={<Emotion />} />
-            <Route path="/entry-exit" element={<EntryExit />} />
-            <Route path="/crowd" element={<Crowd />} />
-            <Route path="/rl" element={<RL />} />
-            <Route path="/anomaly" element={<Anomaly />} />
-          </Routes>
-        </main>
-      </div>
-    </Router>
-  )
+    <div className="app-shell">
+      <Nav />
+      <main className="main-content">
+        <Routes>
+          <Route path="/" element={<Navigate to="/dashboard" replace />} />
+          <Route path="/dashboard" element={<Dashboard />} />
+          <Route path="/module-1" element={<Module1 />} />
+          <Route path="/module-2" element={<Module2 />} />
+          <Route path="/module-3" element={<Module3 />} />
+          <Route path="/module-4" element={<Module4 />} />
+          <Route path="/module-5" element={<Module5 />} />
+        </Routes>
+      </main>
+    </div>
+  );
 }
-
-export default App
